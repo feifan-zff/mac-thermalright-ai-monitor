@@ -234,8 +234,6 @@ final class DisplayEngine: @unchecked Sendable {
         frameCount = 0
 
         postStatus(connected: false, message: "Connecting...")
-
-        postStatus(connected: false, message: "Connecting...")
         tryOpenHandshakeRun(generation: generation, attempt: 1)
     }
 
@@ -290,6 +288,7 @@ final class DisplayEngine: @unchecked Sendable {
     private func retryConnection(generation: Int, attempt: Int) {
         guard attempt < 5 else {
             log("[Engine] Connect failed 5x — giving up until replug or manual reconnect")
+            postStatus(connected: false, message: "Connection failed — use Reconnect to try again")
             return
         }
         log("[Engine] Connect failed — retry \(attempt + 1)/5 in 3s")
@@ -393,7 +392,12 @@ final class DisplayEngine: @unchecked Sendable {
 
         hp.onConnect = { [weak self] in
             guard let self else { return }
-            let generation = self.stateLock.withLock { self.connectionGeneration }
+            // interruptConnection bumps the generation, invalidating any retry
+            // chain still pending from the previous device — otherwise a plug-in
+            // during a backoff spawns a second parallel chain on the same
+            // generation. The frame loop, if somehow still alive, exits on its
+            // own: its handle is dead with the old device instance.
+            let generation = self.interruptConnection()
             self.scheduleConnection(after: 1, generation: generation)
         }
 

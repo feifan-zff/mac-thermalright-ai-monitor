@@ -11,8 +11,15 @@ import SwiftUI
 
 private let mactrLogger = Logger(subsystem: "com.m1ngli.MacTRAI", category: "main")
 
+/// CLI modes (--cli, --benchmark) run in a terminal where os_log stays silent;
+/// there every log line is mirrored to stderr.
+nonisolated(unsafe) private var logMirrorsToStderr = false
+
 func log(_ message: String) {
     mactrLogger.info("\(message, privacy: .public)")
+    if logMirrorsToStderr {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
 }
 
 // MARK: - App Entry Point
@@ -28,12 +35,14 @@ struct MacTREntry {
 
         // CLI mode
         if CommandLine.arguments.contains("--cli") {
+            logMirrorsToStderr = true
             runCLI()
             return
         }
 
         // Benchmark mode: measure achievable frame rate on the real LCD.
         if CommandLine.arguments.contains("--benchmark") {
+            logMirrorsToStderr = true
             runBenchmark()
             return
         }
@@ -47,6 +56,7 @@ struct MacTREntry {
         // Pipeline benchmark: CPU cost per frame of render + encode, no USB.
         // Usage: --pipeline-bench [--brightness N]
         if CommandLine.arguments.contains("--pipeline-bench") {
+            logMirrorsToStderr = true
             runPipelineBench()
             return
         }
