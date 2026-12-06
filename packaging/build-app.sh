@@ -41,8 +41,11 @@ echo "==> toolchain: $SWIFT_BIN"
 
 # ---------------------------------------------------------------- build
 echo "==> building release"
-"$SWIFT_BIN" build -c release
-BIN="$("$SWIFT_BIN" build -c release --show-bin-path)/MacTR"
+# --build-system native: Swift 6.4's default Swift Build backend can't initialize
+# against a CLT-only developer directory ("Unknown error parsing property list",
+# swiftlang/swift-package-manager#10561). Harmless where full Xcode is installed.
+"$SWIFT_BIN" build -c release --build-system native
+BIN="$("$SWIFT_BIN" build -c release --build-system native --show-bin-path)/MacTR"
 [[ -x "$BIN" ]] || { echo "error: binary not found at $BIN" >&2; exit 1; }
 
 # ---------------------------------------------------------------- assemble

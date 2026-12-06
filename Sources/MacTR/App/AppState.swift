@@ -235,17 +235,32 @@ final class DisplayEngine: @unchecked Sendable {
 
         postStatus(connected: false, message: "Connecting...")
 
+        postStatus(connected: false, message: "Connecting...")
+        tryOpenHandshakeRun(generation: generation, attempt: 1)
+    }
+
+    /// One connect attempt: open, handshake, run the frame loop. Any failure
+    /// closes the half-open device and re-arms itself with backoff — a failed
+    /// attempt isn't final: the device may still be settling after enumeration
+    /// (or another app briefly held it), and the hotplug notification has
+    /// already fired — there is no second one. A manual Reconnect or a new
+    /// plug-in invalidates a pending retry through the connection generation.
+    private func tryOpenHandshakeRun(generation: Int, attempt: Int) {
         let dev = USBDevice()
         do {
             try dev.open()
         } catch USBError.deviceNotFound {
             postStatus(connected: false, message: "Device not found")
+            retryConnection(generation: generation, attempt: attempt)
             return
         } catch USBError.deviceBusy {
             postStatus(connected: false, message: "Device busy (Chrome?)")
+            retryConnection(generation: generation, attempt: attempt)
             return
         } catch {
+            dev.close()
             postStatus(connected: false, message: "Error: \(error)")
+            retryConnection(generation: generation, attempt: attempt)
             return
         }
 
@@ -268,6 +283,23 @@ final class DisplayEngine: @unchecked Sendable {
         } catch {
             dev.close()
             postStatus(connected: false, message: "Handshake failed")
+            retryConnection(generation: generation, attempt: attempt)
+        }
+    }
+
+    private func retryConnection(generation: Int, attempt: Int) {
+        guard attempt < 5 else {
+            log("[Engine] Connect failed 5x — giving up until replug or manual reconnect")
+            return
+        }
+        log("[Engine] Connect failed — retry \(attempt + 1)/5 in 3s")
+        usbQueue.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self else { return }
+            let stillCurrent = self.stateLock.withLock {
+                !self._running && !self._quitting && self.connectionGeneration == generation
+            }
+            guard stillCurrent else { return }
+            self.tryOpenHandshakeRun(generation: generation, attempt: attempt + 1)
         }
     }
 

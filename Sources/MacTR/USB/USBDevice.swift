@@ -45,10 +45,35 @@ private let VID: UInt16 = 0x0416
 private let PID_LY: UInt16 = 0x5408
 private let PID_LY1: UInt16 = 0x5409
 
+// MARK: - Shared libusb context
+//
+// The context lives for the whole process: libusb 1.0.30's darwin_exit() deadlocks
+// when it races a detach notification — it holds darwin_cached_devices_mutex across
+// pthread_join of the hotplug event thread, while that same thread is blocked on the
+// mutex inside darwin_devices_detached (upstream issue #1798, fixed post-1.0.30).
+// Never calling libusb_exit during reconnects sidesteps the deadlock entirely.
+
+private enum USBContext {
+    nonisolated(unsafe) private static var ctx: OpaquePointer?
+    private static let lock = NSLock()
+
+    static func get() throws -> OpaquePointer {
+        lock.lock()
+        defer { lock.unlock() }
+        if let ctx { return ctx }
+        var c: OpaquePointer?
+        let r = libusb_init(&c)
+        guard r == LIBUSB_SUCCESS.rawValue, let c else {
+            throw USBError.initFailed(r)
+        }
+        ctx = c
+        return c
+    }
+}
+
 // MARK: - USBDevice
 
 final class USBDevice: @unchecked Sendable {
-    private var context: OpaquePointer?
     private var handle: OpaquePointer?
     private(set) var pid: UInt16 = 0
     private(set) var epOut: UInt8 = 0x09
@@ -60,13 +85,7 @@ final class USBDevice: @unchecked Sendable {
     // MARK: - Lifecycle
 
     func open() throws {
-        // Initialize libusb
-        var ctx: OpaquePointer?
-        let initResult = libusb_init(&ctx)
-        guard initResult == LIBUSB_SUCCESS.rawValue else {
-            throw USBError.initFailed(initResult)
-        }
-        context = ctx
+        let context = try USBContext.get()
 
         // Try PID_LY first, then PID_LY1
         for tryPID in [PID_LY, PID_LY1] {
@@ -78,8 +97,6 @@ final class USBDevice: @unchecked Sendable {
         }
 
         guard handle != nil else {
-            libusb_exit(context)
-            context = nil
             throw USBError.deviceNotFound
         }
 
@@ -89,7 +106,7 @@ final class USBDevice: @unchecked Sendable {
             if active == 1 {
                 let detachResult = libusb_detach_kernel_driver(handle, i)
                 if detachResult == LIBUSB_SUCCESS.rawValue {
-                    print("[USB] Detached kernel driver from interface \(i)")
+                    log("[USB] Detached kernel driver from interface \(i)")
                 }
                 // NOT_SUPPORTED (-12) is expected on macOS — ignore
             }
@@ -117,7 +134,7 @@ final class USBDevice: @unchecked Sendable {
             throw USBError.claimFailed(claimResult)
         }
 
-        print("[USB] Opened \(String(format: "%04x:%04x", VID, pid))"
+        log("[USB] Opened \(String(format: "%04x:%04x", VID, pid))"
               + "  EP_OUT=0x\(String(format: "%02x", epOut))"
               + "  EP_IN=0x\(String(format: "%02x", epIn))")
     }
@@ -128,10 +145,7 @@ final class USBDevice: @unchecked Sendable {
             libusb_close(handle)
         }
         handle = nil
-        if let context {
-            libusb_exit(context)
-        }
-        context = nil
+        // Never libusb_exit here: the context is process-wide (see USBContext).
     }
 
     deinit {
